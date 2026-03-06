@@ -78,7 +78,7 @@ def train_lstm(X_train, X_val, y_train, y_val):
                 epoch_val_loss += criterion(preds, yb).item()
         val_loss = epoch_val_loss / len(val_loader)
         val_losses.append(val_loss)
-
+# hello
         # warn if the gap between train and val loss grows beyond threshold
         if len(train_losses) > 0:
             gap = train_loss - val_loss
