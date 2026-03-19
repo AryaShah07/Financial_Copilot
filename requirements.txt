@@ -8,3 +8,6 @@ matplotlib
 seaborn
 imbalanced-learn
 shap
+flask
+flask-cors
+openpyxl
