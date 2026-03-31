@@ -13,6 +13,7 @@ import {
   ResponsiveContainer,
 } from "recharts";
 import { useUploadedFile } from "../context/FileContext";
+import { useApi } from "../lib/api";
 
 const LSTM_API = "http://localhost:5000/api/predict/lstm";
 
@@ -80,6 +81,7 @@ export function Cashflow() {
   const navigate = useNavigate();
   const { uploadedFile, fileName, lstmResult, setLstmResult, lstmChartData, setLstmChartData } =
     useUploadedFile();
+  const { authFetch } = useApi();
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -99,7 +101,7 @@ export function Cashflow() {
     formData.append("file", file);
 
     try {
-      const res = await fetch(LSTM_API, { method: "POST", body: formData });
+      const res = await authFetch(LSTM_API, { method: "POST", body: formData });
       const data = await res.json();
 
       if (data.status === "success") {

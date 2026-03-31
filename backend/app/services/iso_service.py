@@ -112,6 +112,27 @@ def _scale_features(df: pd.DataFrame, iso_scalers: dict, fallback_scaler) -> np.
     return X_scaled[ISO_FEATURES].values
 
 
+def _build_anomaly_reason(sales: float, expense: float, ratio: float,
+                          emi_missed: int, bounces: int) -> str:
+    """Generates a plain-English explanation for why a day is anomalous."""
+    parts = []
+    if ratio < 0.5:
+        parts.append(f"expenses (₹{expense:,.0f}) far exceeded sales (₹{sales:,.0f})")
+    elif ratio > 4.0:
+        parts.append(f"sales spiked to ₹{sales:,.0f} — unusually high vs normal days")
+    elif sales < 5000:
+        parts.append(f"sales crashed to ₹{sales:,.0f} — near-zero revenue")
+    elif expense > 40000:
+        parts.append(f"expense spike of ₹{expense:,.0f} detected")
+    if emi_missed:
+        parts.append("EMI payment was missed on this day")
+    if bounces:
+        parts.append(f"{bounces} transaction bounce(s) recorded")
+    if not parts:
+        parts.append("unusual pattern in sales/expense combination detected by AI model")
+    return "; ".join(parts).capitalize() + "."
+
+
 def run_iso_anomaly(file_path: str) -> dict:
     """
     Main entry point called by the Flask route.
@@ -150,23 +171,48 @@ def run_iso_anomaly(file_path: str) -> dict:
     scores = model.decision_function(X_scaled)
 
     # Build per-day results
+    # Also carry emi_missed_flag and bank_balance if present in original df
+    has_emi    = "emi_missed_flag" in df.columns
+    has_bounce = "bounce_transaction_count" in df.columns
+
     daily_results = []
     for i, (_, row) in enumerate(df.iterrows()):
+        sales   = round(float(row["daily_sales"]), 2)
+        expense = round(float(row["daily_expense"]), 2)
+        ratio   = round(float(row["cashflow_ratio"]), 4)
+        balance = round(float(row.get("bank_balance_end_of_day", 0)), 2)
+        emi_missed = int(row["emi_missed_flag"]) if has_emi else 0
+        bounces    = int(row["bounce_transaction_count"]) if has_bounce else 0
+
+        # Build a human-readable reason for each anomaly
+        reason = _build_anomaly_reason(sales, expense, ratio, emi_missed, bounces)
+
         daily_results.append({
-            "date"          : str(row["date"].date()),
-            "business_id"   : str(row["business_id"]),
-            "anomaly"       : int(anomaly_flags[i]),
-            "severity_score": round(float(scores[i]), 4),
-            "daily_sales"   : round(float(row["daily_sales"]), 2),
-            "daily_expense" : round(float(row["daily_expense"]), 2),
-            "cashflow_ratio": round(float(row["cashflow_ratio"]), 4),
+            "date"                   : str(row["date"].date()),
+            "business_id"            : str(row["business_id"]),
+            "anomaly"                : int(anomaly_flags[i]),
+            "severity_score"         : round(float(scores[i]), 4),
+            "daily_sales"            : sales,
+            "daily_expense"          : expense,
+            "cashflow_ratio"         : ratio,
+            "bank_balance_end_of_day": balance,
+            "emi_missed_flag"        : emi_missed,
+            "bounce_transaction_count": bounces,
+            "reason"                 : reason,
         })
 
     # Summary
-    total_days     = len(daily_results)
-    anomaly_days   = int(anomaly_flags.sum())
-    normal_days    = total_days - anomaly_days
-    anomaly_rate   = round(float(anomaly_days / total_days * 100), 2)
+    total_days   = len(daily_results)
+    anomaly_days = int(anomaly_flags.sum())
+    normal_days  = total_days - anomaly_days
+    anomaly_rate = round(float(anomaly_days / total_days * 100), 2)
+
+    # Count specific anomaly types across all flagged days
+    flagged = [r for r in daily_results if r["anomaly"] == 1]
+    sales_crashes  = sum(1 for r in flagged if r["cashflow_ratio"] < 0.5)
+    sales_spikes   = sum(1 for r in flagged if r["cashflow_ratio"] > 4.0)
+    expense_spikes = sum(1 for r in flagged if r["daily_expense"] > 40000)
+    emi_misses     = sum(1 for r in flagged if r["emi_missed_flag"] == 1)
 
     # Top 5 most anomalous days (lowest score = most anomalous)
     top_anomalies = sorted(daily_results, key=lambda x: x["severity_score"])[:5]
@@ -178,6 +224,11 @@ def run_iso_anomaly(file_path: str) -> dict:
             "normal_days"        : normal_days,
             "anomaly_rate_pct"   : anomaly_rate,
             "overall_status"     : "anomalies_detected" if anomaly_days > 0 else "normal",
+            # Breakdown by type
+            "sales_crashes"      : sales_crashes,
+            "sales_spikes"       : sales_spikes,
+            "expense_spikes"     : expense_spikes,
+            "emi_misses_on_anomaly_days": emi_misses,
         },
         "top_anomalies"  : top_anomalies,
         "daily_breakdown": daily_results,

@@ -192,6 +192,55 @@ def run_xgb_risk(file_path: str) -> dict:
     avg_risk_prob      = round(float(np.mean(risk_probs)), 4)
     overall_category   = _categorize(avg_risk_prob)
 
+    # ── Build human-readable risk factors from actual data ────────────────────
+    total_emi_missed    = int(df["emi_missed_flag"].sum())
+    total_bounces       = int(df["bounce_transaction_count"].sum())
+    avg_dti             = round(float(df["debt_to_income_ratio"].mean()), 2)
+    avg_monthly_sales   = round(float(df["daily_sales"].mean() * 30), 0)
+    avg_monthly_expense = round(float(df["daily_expense"].mean() * 30), 0)
+    business_type       = str(df["business_type"].iloc[0]) if "business_type" in df.columns else "Unknown"
+    credit_score        = int(df["credit_score"].iloc[0]) if "credit_score" in df.columns else 0
+    monthly_rent        = round(float(df["monthly_rent"].iloc[0]), 0) if "monthly_rent" in df.columns else 0
+
+    risk_factors = []
+    if total_emi_missed > 0:
+        risk_factors.append({
+            "factor"      : "EMI Missed Payments",
+            "value"       : f"{total_emi_missed} missed EMI(s) detected",
+            "severity"    : "critical" if total_emi_missed >= 2 else "high",
+            "contribution": "High impact on credit risk score",
+        })
+    if avg_dti > 0.50:
+        risk_factors.append({
+            "factor"      : "Debt-to-Income Ratio",
+            "value"       : f"{round(avg_dti * 100, 1)}% (safe threshold: 50%)",
+            "severity"    : "high" if avg_dti > 0.65 else "medium",
+            "contribution": "Indicates high financial burden relative to income",
+        })
+    if total_bounces > 0:
+        risk_factors.append({
+            "factor"      : "Bounced Transactions",
+            "value"       : f"{total_bounces} bounce(s) recorded",
+            "severity"    : "medium",
+            "contribution": "Signals cash flow irregularities",
+        })
+    if monthly_rent > 0 and avg_monthly_sales > 0:
+        rent_ratio = round(monthly_rent / avg_monthly_sales * 100, 1)
+        if rent_ratio > 15:
+            risk_factors.append({
+                "factor"      : "High Rent Burden",
+                "value"       : f"Rent is {rent_ratio}% of avg monthly sales",
+                "severity"    : "medium",
+                "contribution": "Fixed cost pressure on cashflow",
+            })
+    if credit_score < 650:
+        risk_factors.append({
+            "factor"      : "Low Credit Score",
+            "value"       : f"Credit score: {credit_score} (recommended: 700+)",
+            "severity"    : "high",
+            "contribution": "Affects loan eligibility and interest rates",
+        })
+
     result = {
         "summary": {
             "total_months_analyzed" : len(monthly_results),
@@ -200,7 +249,16 @@ def run_xgb_risk(file_path: str) -> dict:
             "high_risk_months"      : high_risk_months,
             "medium_risk_months"    : medium_risk_months,
             "low_risk_months"       : low_risk_months,
+            # Business context
+            "business_type"         : business_type,
+            "credit_score"          : credit_score,
+            "total_emi_missed"      : total_emi_missed,
+            "total_bounces"         : total_bounces,
+            "avg_debt_to_income_pct": round(avg_dti * 100, 1),
+            "avg_monthly_sales"     : avg_monthly_sales,
+            "avg_monthly_expense"   : avg_monthly_expense,
         },
+        "risk_factors"    : risk_factors,
         "monthly_breakdown": monthly_results,
     }
 

@@ -1,37 +1,53 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { AlertTriangle, TrendingUp, Activity, Upload, AlertCircle, Loader2 } from "lucide-react";
+import {
+  AlertTriangle, TrendingUp, TrendingDown, Activity,
+  Upload, AlertCircle, Loader2, DollarSign, Wallet,
+} from "lucide-react";
 import { useUploadedFile } from "../context/FileContext";
+import { useApi } from "../lib/api";
 
 const ANOMALY_API = "http://localhost:5000/api/predict/anomaly";
 
-// Derive what type of anomaly this day represents based on its financial values
-function getAnomalyCategory(row) {
-  if (row.cashflow_ratio > 3.0) return "Sales Spike";
-  if (row.cashflow_ratio < 0.8) return "Expense Spike";
-  if (row.daily_sales > 60000) return "High Revenue";
-  if (row.daily_expense > 35000) return "High Expense";
-  return "Unusual Activity";
+// Classify anomaly type and return display config
+function classifyAnomaly(row) {
+  if (row.cashflow_ratio < 0.5)
+    return { label: "Expense Spike", color: "bg-red-100 text-red-700", icon: TrendingUp, dot: "bg-red-500" };
+  if (row.cashflow_ratio > 4.0)
+    return { label: "Sales Spike", color: "bg-purple-100 text-purple-700", icon: TrendingUp, dot: "bg-purple-500" };
+  if (row.daily_sales < 5000)
+    return { label: "Sales Crash", color: "bg-orange-100 text-orange-700", icon: TrendingDown, dot: "bg-orange-500" };
+  if (row.daily_expense > 40000)
+    return { label: "High Expense", color: "bg-amber-100 text-amber-700", icon: DollarSign, dot: "bg-amber-500" };
+  if (row.emi_missed_flag === 1)
+    return { label: "EMI Missed", color: "bg-red-100 text-red-700", icon: AlertTriangle, dot: "bg-red-500" };
+  return { label: "Unusual Activity", color: "bg-gray-100 text-gray-700", icon: Activity, dot: "bg-gray-500" };
 }
-// score from model: positive = normal, negative = anomaly
-// We invert and normalize so higher display score = more anomalous
-function displayScore(severityScore) {
-  // clamp to [-0.2, 0.2] range typical for IsolationForest, then invert
-  const clamped = Math.max(-0.2, Math.min(0.2, severityScore));
-  const normalized = (0.2 - clamped) / 0.4; // 0 = normal, 1 = most anomalous
-  return Math.round(normalized * 100) / 100;
+
+// Invert IsolationForest score so higher = more anomalous for display
+function displayScore(s) {
+  const clamped = Math.max(-0.2, Math.min(0.2, s));
+  return Math.round(((0.2 - clamped) / 0.4) * 100) / 100;
 }
 
 export function AnomalyDetection() {
   const navigate = useNavigate();
   const { uploadedFile, fileName, isoResult, setIsoResult } = useUploadedFile();
+  const { authFetch } = useApi();
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
   useEffect(() => {
+    // Force re-fetch if cached result is from old schema (missing 'reason' field)
+    const isStale = isoResult && isoResult.daily_breakdown?.length > 0
+      && !isoResult.daily_breakdown[0].hasOwnProperty("reason");
+    if (isStale) {
+      setIsoResult(null);
+      return;
+    }
     if (uploadedFile && !isoResult) callApi(uploadedFile);
-  }, [uploadedFile]);
+  }, [uploadedFile, isoResult]);
 
   const callApi = async (file) => {
     setLoading(true);
@@ -39,15 +55,12 @@ export function AnomalyDetection() {
     const formData = new FormData();
     formData.append("file", file);
     try {
-      const res = await fetch(ANOMALY_API, { method: "POST", body: formData });
+      const res = await authFetch(ANOMALY_API, { method: "POST", body: formData });
       const data = await res.json();
-      if (data.status === "success") {
-        setIsoResult(data);
-      } else {
-        setError(data.message || "Anomaly detection failed.");
-      }
+      if (data.status === "success") setIsoResult(data);
+      else setError(data.message || "Anomaly detection failed.");
     } catch {
-      setError("Cannot reach server. Make sure Flask is running on port 5000.");
+      setError("Cannot reach server. Make sure backend is running on port 5000.");
     } finally {
       setLoading(false);
     }
@@ -55,12 +68,10 @@ export function AnomalyDetection() {
 
   const summary = isoResult?.summary;
   const allRows = isoResult?.daily_breakdown || [];
-  // Show only anomaly rows in the table (anomaly === 1), sorted by severity score ascending
   const anomalyRows = allRows
     .filter((r) => r.anomaly === 1)
-    .sort((a, b) => a.severity_score - b.severity_score);
+    .sort((a, b) => a.severity_score - b.severity_score); // most severe first
 
-  // No file + no cached result
   if (!uploadedFile && !isoResult) {
     return (
       <div className="space-y-6 p-8 bg-gray-50 min-h-screen">
@@ -76,17 +87,11 @@ export function AnomalyDetection() {
           </div>
         </div>
         <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-12 text-center">
-          <div className="w-16 h-16 bg-orange-50 rounded-xl flex items-center justify-center mx-auto mb-4">
-            <Upload className="w-8 h-8 text-orange-500" />
-          </div>
+          <Upload className="w-10 h-10 text-orange-400 mx-auto mb-4" />
           <p className="text-gray-700 font-semibold mb-2">No data file uploaded yet</p>
-          <p className="text-gray-500 text-sm mb-6">
-            Upload your CSV or Excel business data on the Documents page first.
-          </p>
-          <button
-            onClick={() => navigate("/documents")}
-            className="px-6 py-2.5 bg-orange-500 text-white text-sm font-medium rounded-xl hover:bg-orange-600 transition-colors"
-          >
+          <p className="text-gray-500 text-sm mb-6">Upload your CSV or Excel business data on the Documents page first.</p>
+          <button onClick={() => navigate("/documents")}
+            className="px-6 py-2.5 bg-orange-500 text-white text-sm font-medium rounded-xl hover:bg-orange-600 transition-colors">
             Go to Documents
           </button>
         </div>
@@ -111,15 +116,13 @@ export function AnomalyDetection() {
         </div>
       </div>
 
-      {/* Loading */}
       {loading && (
         <div className="flex items-center justify-center gap-3 p-10 bg-white rounded-xl shadow-sm border border-gray-100">
           <Loader2 className="w-6 h-6 text-orange-500 animate-spin" />
-          <p className="text-gray-600 font-medium">Running Isolation Forest model...</p>
+          <p className="text-gray-600 font-medium">Running Isolation Forest model on your data...</p>
         </div>
       )}
 
-      {/* Error */}
       {error && !loading && (
         <div className="flex items-center gap-3 p-4 bg-red-50 border border-red-200 rounded-xl text-red-700 text-sm">
           <AlertCircle className="w-5 h-5 flex-shrink-0" />
@@ -128,113 +131,184 @@ export function AnomalyDetection() {
         </div>
       )}
 
-      {/* Results */}
       {isoResult && !loading && (
         <>
-          {/* Summary Cards */}
-          <div className="grid grid-cols-3 gap-6">
-            <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-              <div className="flex items-center gap-4">
-                <div className="w-12 h-12 bg-blue-100 rounded-xl flex items-center justify-center">
-                  <Activity className="w-6 h-6 text-blue-600" />
-                </div>
-                <div>
-                  <p className="text-sm text-gray-600">Total Transactions</p>
-                  <p className="text-3xl font-bold text-gray-900">
-                    {summary.total_days_analyzed.toLocaleString()}
-                  </p>
-                </div>
+          {/* ── Summary Cards ── */}
+          <div className="grid grid-cols-4 gap-4">
+            <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-5 flex items-center gap-4">
+              <div className="w-11 h-11 bg-blue-100 rounded-xl flex items-center justify-center">
+                <Activity className="w-5 h-5 text-blue-600" />
+              </div>
+              <div>
+                <p className="text-xs text-gray-500">Days Analyzed</p>
+                <p className="text-2xl font-bold text-gray-900">{summary.total_days_analyzed}</p>
               </div>
             </div>
 
-            <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-              <div className="flex items-center gap-4">
-                <div className="w-12 h-12 bg-red-100 rounded-xl flex items-center justify-center">
-                  <AlertTriangle className="w-6 h-6 text-red-600" />
-                </div>
-                <div>
-                  <p className="text-sm text-gray-600">Anomalies Detected</p>
-                  <p className="text-3xl font-bold text-red-600">
-                    {summary.anomaly_days}
-                  </p>
-                </div>
+            <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-5 flex items-center gap-4">
+              <div className="w-11 h-11 bg-red-100 rounded-xl flex items-center justify-center">
+                <AlertTriangle className="w-5 h-5 text-red-600" />
+              </div>
+              <div>
+                <p className="text-xs text-gray-500">Anomalies Found</p>
+                <p className="text-2xl font-bold text-red-600">{summary.anomaly_days}</p>
               </div>
             </div>
 
-            <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-              <div className="flex items-center gap-4">
-                <div className="w-12 h-12 bg-amber-100 rounded-xl flex items-center justify-center">
-                  <TrendingUp className="w-6 h-6 text-amber-600" />
-                </div>
-                <div>
-                  <p className="text-sm text-gray-600">Anomaly Rate</p>
-                  <p className="text-3xl font-bold text-amber-600">
-                    {summary.anomaly_rate_pct}%
-                  </p>
-                </div>
+            <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-5 flex items-center gap-4">
+              <div className="w-11 h-11 bg-amber-100 rounded-xl flex items-center justify-center">
+                <TrendingUp className="w-5 h-5 text-amber-600" />
+              </div>
+              <div>
+                <p className="text-xs text-gray-500">Anomaly Rate</p>
+                <p className="text-2xl font-bold text-amber-600">{summary.anomaly_rate_pct}%</p>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-5 flex items-center gap-4">
+              <div className="w-11 h-11 bg-orange-100 rounded-xl flex items-center justify-center">
+                <Wallet className="w-5 h-5 text-orange-600" />
+              </div>
+              <div>
+                <p className="text-xs text-gray-500">EMI Misses</p>
+                <p className="text-2xl font-bold text-orange-600">
+                  {summary.emi_misses_on_anomaly_days ?? 0}
+                </p>
               </div>
             </div>
           </div>
 
-          {/* Anomaly Table */}
+          {/* ── Anomaly Type Breakdown ── */}
+          {(summary.sales_crashes > 0 || summary.sales_spikes > 0 || summary.expense_spikes > 0) && (
+            <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
+              <h2 className="text-base font-semibold text-gray-900 mb-4">Anomaly Breakdown by Type</h2>
+              <div className="flex gap-4 flex-wrap">
+                {summary.sales_crashes > 0 && (
+                  <div className="flex items-center gap-2 px-4 py-2 bg-orange-50 border border-orange-200 rounded-xl">
+                    <TrendingDown className="w-4 h-4 text-orange-600" />
+                    <span className="text-sm font-medium text-orange-700">
+                      {summary.sales_crashes} Sales Crash{summary.sales_crashes > 1 ? "es" : ""}
+                    </span>
+                  </div>
+                )}
+                {summary.sales_spikes > 0 && (
+                  <div className="flex items-center gap-2 px-4 py-2 bg-purple-50 border border-purple-200 rounded-xl">
+                    <TrendingUp className="w-4 h-4 text-purple-600" />
+                    <span className="text-sm font-medium text-purple-700">
+                      {summary.sales_spikes} Sales Spike{summary.sales_spikes > 1 ? "s" : ""}
+                    </span>
+                  </div>
+                )}
+                {summary.expense_spikes > 0 && (
+                  <div className="flex items-center gap-2 px-4 py-2 bg-red-50 border border-red-200 rounded-xl">
+                    <DollarSign className="w-4 h-4 text-red-600" />
+                    <span className="text-sm font-medium text-red-700">
+                      {summary.expense_spikes} Expense Spike{summary.expense_spikes > 1 ? "s" : ""}
+                    </span>
+                  </div>
+                )}
+                {summary.emi_misses_on_anomaly_days > 0 && (
+                  <div className="flex items-center gap-2 px-4 py-2 bg-red-50 border border-red-200 rounded-xl">
+                    <AlertTriangle className="w-4 h-4 text-red-600" />
+                    <span className="text-sm font-medium text-red-700">
+                      {summary.emi_misses_on_anomaly_days} EMI Miss{summary.emi_misses_on_anomaly_days > 1 ? "es" : ""}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ── Anomaly Cards ── */}
           <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-            {/* Table Header — matches original design */}
-            <div className="grid grid-cols-12 gap-4 px-6 py-4 bg-gray-50 border-b border-gray-200">
-              <div className="col-span-2 text-xs font-semibold text-gray-700 uppercase">Date</div>
-              <div className="col-span-2 text-xs font-semibold text-gray-700 uppercase">Category</div>
-              <div className="col-span-2 text-xs font-semibold text-gray-700 uppercase">Amount</div>
-              <div className="col-span-3 text-xs font-semibold text-gray-700 uppercase">Anomaly Score</div>
-              <div className="col-span-3 text-xs font-semibold text-gray-700 uppercase">Status</div>
+            <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
+              <h2 className="text-base font-semibold text-gray-900">Detected Anomalies</h2>
+              <span className="text-xs text-gray-400">{anomalyRows.length} flagged days · sorted by severity</span>
             </div>
 
             {anomalyRows.length === 0 ? (
-              <div className="px-6 py-10 text-center text-gray-500 text-sm">
+              <div className="px-6 py-12 text-center text-gray-400 text-sm">
                 No anomalies detected in the uploaded data.
               </div>
             ) : (
-              anomalyRows.map((row, idx) => {
-                const score = displayScore(row.severity_score);
-                const category = getAnomalyCategory(row);
-                // Show the most relevant amount for the anomaly type
-                const amount = row.cashflow_ratio < 0.8
-                  ? row.daily_expense
-                  : row.daily_sales;
-                return (
-                  <div
-                    key={idx}
-                    className="grid grid-cols-12 gap-4 px-6 py-4 border-b border-gray-100 hover:bg-gray-50 transition-colors"
-                  >
-                    <div className="col-span-2 text-sm text-gray-900">{row.date}</div>
-                    <div className="col-span-2">
-                      <span className="inline-block px-3 py-1 bg-blue-100 text-blue-700 text-xs font-medium rounded-full">
-                        {category}
-                      </span>
-                    </div>
-                    <div className="col-span-2 text-sm font-semibold text-gray-900">
-                      ₹{amount.toLocaleString("en-IN")}
-                    </div>
-                    <div className="col-span-3">
-                      <div className="flex items-center gap-2">
-                        <div className="flex-1 bg-gray-200 rounded-full h-2">
-                          <div
-                            className="bg-red-500 h-2 rounded-full"
-                            style={{ width: `${score * 100}%` }}
-                          />
+              <div className="divide-y divide-gray-100">
+                {anomalyRows.map((row, idx) => {
+                  const score = displayScore(row.severity_score);
+                  const type = classifyAnomaly(row);
+                  const TypeIcon = type.icon;
+
+                  return (
+                    <div key={idx} className="px-6 py-5 hover:bg-gray-50 transition-colors">
+                      <div className="flex items-start gap-4">
+                        {/* Severity indicator */}
+                        <div className={`w-2 h-full min-h-[60px] rounded-full flex-shrink-0 ${type.dot}`} />
+
+                        {/* Main content */}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-3 mb-2 flex-wrap">
+                            <span className="text-sm font-semibold text-gray-900">{row.date}</span>
+                            <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium ${type.color}`}>
+                              <TypeIcon className="w-3 h-3" />
+                              {type.label}
+                            </span>
+                            {row.emi_missed_flag === 1 && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-red-100 text-red-700 rounded-full text-xs font-medium">
+                                <AlertTriangle className="w-3 h-3" />
+                                EMI Missed
+                              </span>
+                            )}
+                            {row.bounce_transaction_count > 0 && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-100 text-amber-700 rounded-full text-xs font-medium">
+                                {row.bounce_transaction_count} Bounce(s)
+                              </span>
+                            )}
+                          </div>
+
+                          {/* AI reason */}
+                          <p className="text-sm text-gray-700 mb-3">{row.reason}</p>
+
+                          {/* Financial details */}
+                          <div className="grid grid-cols-4 gap-3">
+                            <div className="bg-gray-50 rounded-lg p-2.5">
+                              <p className="text-xs text-gray-500">Daily Sales</p>
+                              <p className="text-sm font-semibold text-gray-900">
+                                ₹{(row.daily_sales || 0).toLocaleString("en-IN")}
+                              </p>
+                            </div>
+                            <div className="bg-gray-50 rounded-lg p-2.5">
+                              <p className="text-xs text-gray-500">Daily Expense</p>
+                              <p className="text-sm font-semibold text-gray-900">
+                                ₹{(row.daily_expense || 0).toLocaleString("en-IN")}
+                              </p>
+                            </div>
+                            <div className="bg-gray-50 rounded-lg p-2.5">
+                              <p className="text-xs text-gray-500">Cashflow Ratio</p>
+                              <p className={`text-sm font-semibold ${row.cashflow_ratio < 1 ? "text-red-600" : "text-green-600"}`}>
+                                {(row.cashflow_ratio || 0).toFixed(2)}x
+                              </p>
+                            </div>
+                            <div className="bg-gray-50 rounded-lg p-2.5">
+                              <p className="text-xs text-gray-500">Bank Balance</p>
+                              <p className="text-sm font-semibold text-gray-900">
+                                ₹{(row.bank_balance_end_of_day || 0).toLocaleString("en-IN")}
+                              </p>
+                            </div>
+                          </div>
                         </div>
-                        <span className="text-sm font-semibold text-red-600">
-                          {score.toFixed(2)}
-                        </span>
+
+                        {/* Anomaly score */}
+                        <div className="flex-shrink-0 text-right">
+                          <p className="text-xs text-gray-400 mb-1">Anomaly Score</p>
+                          <p className="text-xl font-bold text-red-600">{score.toFixed(2)}</p>
+                          <div className="w-20 bg-gray-200 rounded-full h-1.5 mt-1">
+                            <div className="bg-red-500 h-1.5 rounded-full" style={{ width: `${score * 100}%` }} />
+                          </div>
+                        </div>
                       </div>
                     </div>
-                    <div className="col-span-3">
-                      <span className="inline-flex items-center gap-2 px-3 py-1 bg-red-100 text-red-700 text-xs font-medium rounded-full">
-                        <AlertTriangle className="w-3 h-3" />
-                        Anomaly
-                      </span>
-                    </div>
-                  </div>
-                );
-              })
+                  );
+                })}
+              </div>
             )}
           </div>
         </>
