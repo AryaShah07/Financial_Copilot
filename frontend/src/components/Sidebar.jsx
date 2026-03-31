@@ -1,4 +1,6 @@
 import { NavLink } from "react-router-dom";
+import { UserButton } from '@clerk/clerk-react'
+
 import {
   LayoutDashboard,
   TrendingUp,
@@ -78,6 +80,14 @@ export function Sidebar() {
           ))}
         </ul>
       </nav>
+
+      <div className="p-4 border-t border-gray-200 flex items-center gap-3">
+        <UserButton />
+        <div>
+          <p className="text-xs font-semibold text-gray-900">My Account</p>
+          <p className="text-xs text-gray-500">Manage profile</p>
+        </div>
+      </div>
 
       {/* Footer - Quick Tip */}
       <div className="p-4 border-t border-gray-200">
