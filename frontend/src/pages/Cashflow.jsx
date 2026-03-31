@@ -1,56 +1,168 @@
-import { TrendingUp, Info, Target } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { TrendingUp, Info, Target, Upload, AlertCircle, Loader2 } from "lucide-react";
+import * as XLSX from "xlsx";
 import {
-  LineChart,
+  Area,
+  ComposedChart,
   Line,
   XAxis,
   YAxis,
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
-  Area,
-  ComposedChart,
 } from "recharts";
+import { useUploadedFile } from "../context/FileContext";
 
-// Last 30 days + Tomorrow's prediction
-const salesData = [
-  { day: 1, sales: 42000, lower: null, upper: null },
-  { day: 2, sales: 38000, lower: null, upper: null },
-  { day: 3, sales: 45000, lower: null, upper: null },
-  { day: 4, sales: 41000, lower: null, upper: null },
-  { day: 5, sales: 43500, lower: null, upper: null },
-  { day: 6, sales: 39000, lower: null, upper: null },
-  { day: 7, sales: 44000, lower: null, upper: null },
-  { day: 8, sales: 46000, lower: null, upper: null },
-  { day: 9, sales: 42500, lower: null, upper: null },
-  { day: 10, sales: 47000, lower: null, upper: null },
-  { day: 11, sales: 43000, lower: null, upper: null },
-  { day: 12, sales: 41500, lower: null, upper: null },
-  { day: 13, sales: 44500, lower: null, upper: null },
-  { day: 14, sales: 46500, lower: null, upper: null },
-  { day: 15, sales: 45000, lower: null, upper: null },
-  { day: 16, sales: 42000, lower: null, upper: null },
-  { day: 17, sales: 43500, lower: null, upper: null },
-  { day: 18, sales: 47500, lower: null, upper: null },
-  { day: 19, sales: 44000, lower: null, upper: null },
-  { day: 20, sales: 46000, lower: null, upper: null },
-  { day: 21, sales: 43000, lower: null, upper: null },
-  { day: 22, sales: 45500, lower: null, upper: null },
-  { day: 23, sales: 44000, lower: null, upper: null },
-  { day: 24, sales: 42500, lower: null, upper: null },
-  { day: 25, sales: 46500, lower: null, upper: null },
-  { day: 26, sales: 45000, lower: null, upper: null },
-  { day: 27, sales: 47000, lower: null, upper: null },
-  { day: 28, sales: 44500, lower: null, upper: null },
-  { day: 29, sales: 43500, lower: null, upper: null },
-  { day: 30, sales: 46000, lower: null, upper: null },
-  // Tomorrow's prediction with confidence interval
-  { day: 31, sales: 48200, lower: 45100, upper: 52900, isForecast: true },
-];
+const LSTM_API = "http://localhost:5000/api/predict/lstm";
+
+// Parses CSV or XLSX in the browser.
+// Returns last 30 rows as [{ day: "01-15", sales: 45000 }, ...]
+function parseFileForChart(file) {
+  return new Promise((resolve) => {
+    const ext = file.name.split(".").pop().toLowerCase();
+    const reader = new FileReader();
+
+    reader.onload = (e) => {
+      let rows = [];
+
+      if (ext === "csv") {
+        const lines = e.target.result.trim().split("\n");
+        const headers = lines[0].split(",").map((h) => h.trim().replace(/"/g, ""));
+        const si = headers.findIndex((h) => h === "daily_sales");
+        const di = headers.findIndex((h) => h === "date");
+        if (si === -1) { resolve([]); return; }
+        rows = lines.slice(1).filter(Boolean).map((line, i) => {
+          const c = line.split(",");
+          return { date: di !== -1 ? c[di]?.trim() : null, sales: parseFloat(c[si]) || 0 };
+        });
+      } else {
+        // cellDates:true makes SheetJS return actual JS Date objects instead of serial numbers
+        const wb = XLSX.read(e.target.result, { type: "array", cellDates: true });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        const json = XLSX.utils.sheet_to_json(ws, { defval: "" });
+        rows = json.map((r) => {
+          let dateStr = null;
+          if (r["date"]) {
+            const d = r["date"];
+            // If SheetJS returned a JS Date object, format it as MM-DD
+            if (d instanceof Date) {
+              const mm = String(d.getMonth() + 1).padStart(2, "0");
+              const dd = String(d.getDate()).padStart(2, "0");
+              dateStr = `${mm}-${dd}`;
+            } else {
+              // Already a string like "2024-01-15"
+              const s = String(d).trim();
+              dateStr = s.length >= 10 ? s.slice(5, 10) : s;
+            }
+          }
+          return { date: dateStr, sales: parseFloat(r["daily_sales"]) || 0 };
+        });
+      }
+
+      const last30 = rows.slice(-30);
+      resolve(
+        last30.map((r, i) => ({
+          day: i + 1,          // sequential: 1, 2, 3 ... 30
+          sales: r.sales,
+          lower: null,
+          upper: null,
+        }))
+      );
+    };
+
+    if (ext === "csv") reader.readAsText(file);
+    else reader.readAsArrayBuffer(file);
+  });
+}
 
 export function Cashflow() {
+  const navigate = useNavigate();
+  const { uploadedFile, fileName, lstmResult, setLstmResult, lstmChartData, setLstmChartData } =
+    useUploadedFile();
+
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    // Call API only if file is in memory AND no cached result exists
+    if (uploadedFile && !lstmResult) callApi(uploadedFile);
+  }, [uploadedFile]);
+
+  const callApi = async (file) => {
+    setLoading(true);
+    setError(null);
+
+    const historical = await parseFileForChart(file);
+
+    const formData = new FormData();
+    formData.append("file", file);
+
+    try {
+      const res = await fetch(LSTM_API, { method: "POST", body: formData });
+      const data = await res.json();
+
+      if (data.status === "success") {
+        const pred = data.prediction;
+        setLstmResult(pred);
+        setLstmChartData([
+          ...historical,
+          {
+            day: historical.length > 0 ? historical.length + 1 : 31,
+            sales: pred.mean,
+            lower: pred.lower_90,
+            upper: pred.upper_90,
+            isForecast: true,
+          },
+        ]);
+      } else {
+        setError(data.message || "Prediction failed.");
+      }
+    } catch {
+      setError("Cannot reach server. Make sure Flask is running on port 5000.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Show empty state only if no file uploaded AND no cached results
+  if (!uploadedFile && !lstmResult) {
+    return (
+      <div className="space-y-6 p-8 bg-gray-50 min-h-screen">
+        <div className="bg-gradient-to-br from-[#14B8A6] via-teal-500 to-cyan-500 rounded-2xl p-8 text-white">
+          <div className="flex items-center gap-4">
+            <div className="w-14 h-14 bg-white/20 backdrop-blur-sm rounded-xl flex items-center justify-center">
+              <TrendingUp className="w-7 h-7 text-white" />
+            </div>
+            <div>
+              <h1 className="text-3xl font-bold">Cashflow Forecast</h1>
+              <p className="text-teal-100 mt-1">AI-powered prediction for tomorrow's business sales</p>
+              {fileName && <p className="text-teal-200 text-xs mt-1">File: {fileName}</p>}
+            </div>
+          </div>
+        </div>
+        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-12 text-center">
+          <div className="w-16 h-16 bg-teal-50 rounded-xl flex items-center justify-center mx-auto mb-4">
+            <Upload className="w-8 h-8 text-[#14B8A6]" />
+          </div>
+          <p className="text-gray-700 font-semibold mb-2">No data file uploaded yet</p>
+          <p className="text-gray-500 text-sm mb-6">
+            Upload your CSV or Excel business data file on the Documents page first.
+          </p>
+          <button
+            onClick={() => navigate("/documents")}
+            className="px-6 py-2.5 bg-[#14B8A6] text-white text-sm font-medium rounded-xl hover:bg-teal-600 transition-colors"
+          >
+            Go to Documents
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 p-8 bg-gray-50 min-h-screen">
-      {/* Page Header */}
+
       <div className="bg-gradient-to-br from-[#14B8A6] via-teal-500 to-cyan-500 rounded-2xl p-8 text-white">
         <div className="flex items-center gap-4">
           <div className="w-14 h-14 bg-white/20 backdrop-blur-sm rounded-xl flex items-center justify-center">
@@ -58,209 +170,173 @@ export function Cashflow() {
           </div>
           <div>
             <h1 className="text-3xl font-bold">Cashflow Forecast</h1>
-            <p className="text-teal-100 mt-1">
-              AI-powered prediction for tomorrow's business sales
-            </p>
+            <p className="text-teal-100 mt-1">AI-powered prediction for tomorrow's business sales</p>
           </div>
         </div>
       </div>
 
-      {/* Prediction Card */}
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-        <div className="grid grid-cols-3 gap-6">
-          {/* Predicted Sales */}
-          <div className="bg-gradient-to-br from-teal-50 to-cyan-50 rounded-xl p-6 border border-teal-100">
-            <div className="flex items-center gap-2 mb-2">
-              <Target className="w-5 h-5 text-[#14B8A6]" />
-              <h3 className="text-sm font-medium text-gray-600">
-                Predicted Sales (Tomorrow)
-              </h3>
-            </div>
-            <p className="text-4xl font-bold text-gray-900 mb-1">₹48,200</p>
-            <p className="text-sm text-gray-600">Based on last 30 days</p>
-          </div>
-
-          {/* Confidence Interval */}
-          <div className="bg-gradient-to-br from-blue-50 to-indigo-50 rounded-xl p-6 border border-blue-100">
-            <div className="flex items-center gap-2 mb-2">
-              <Info className="w-5 h-5 text-[#1E3A8A]" />
-              <h3 className="text-sm font-medium text-gray-600">
-                Confidence Interval
-              </h3>
-            </div>
-            <p className="text-2xl font-bold text-gray-900 mb-1">
-              ₹45,100 – ₹52,900
-            </p>
-            <p className="text-sm text-gray-600">95% confidence range</p>
-          </div>
-
-          {/* Prediction Accuracy */}
-          <div className="bg-gradient-to-br from-purple-50 to-pink-50 rounded-xl p-6 border border-purple-100">
-            <div className="flex items-center gap-2 mb-2">
-              <Info className="w-5 h-5 text-purple-600" />
-              <h3 className="text-sm font-medium text-gray-600">
-                Prediction Accuracy
-              </h3>
-            </div>
-            <p className="text-4xl font-bold text-gray-900 mb-1">86%</p>
-            <p className="text-sm text-gray-600">High confidence</p>
-          </div>
+      {loading && (
+        <div className="flex items-center justify-center gap-3 p-10 bg-white rounded-xl shadow-sm border border-gray-100">
+          <Loader2 className="w-6 h-6 text-[#14B8A6] animate-spin" />
+          <p className="text-gray-600 font-medium">Running LSTM model on your data...</p>
         </div>
-      </div>
+      )}
 
-      {/* Main Forecast Chart */}
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-        <div className="mb-6">
-          <h2 className="text-lg font-semibold text-gray-900 mb-1">
-            Sales Forecast
-          </h2>
-          <p className="text-sm text-gray-600">
-            Past 30 days historical sales + Tomorrow's AI prediction with
-            confidence band
-          </p>
+      {error && !loading && (
+        <div className="flex items-center gap-3 p-4 bg-red-50 border border-red-200 rounded-xl text-red-700 text-sm">
+          <AlertCircle className="w-5 h-5 flex-shrink-0" />
+          {error}
+          <button onClick={() => callApi(uploadedFile)} className="ml-auto text-xs underline">
+            Retry
+          </button>
         </div>
+      )}
 
-        <ResponsiveContainer width="100%" height={350}>
-          <ComposedChart data={salesData}>
-            <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" />
-            <XAxis
-              dataKey="day"
-              stroke="#6B7280"
-              style={{ fontSize: 12 }}
-              label={{
-                value: "Day",
-                position: "insideBottom",
-                offset: -5,
-                style: { fontSize: 12 },
-              }}
-            />
-            <YAxis
-              stroke="#6B7280"
-              style={{ fontSize: 12 }}
-              label={{
-                value: "Sales (₹)",
-                angle: -90,
-                position: "insideLeft",
-                style: { fontSize: 12 },
-              }}
-              tickFormatter={(value) => `₹${value / 1000}k`}
-            />
-            <Tooltip
-              contentStyle={{
-                backgroundColor: "white",
-                border: "1px solid #E5E7EB",
-                borderRadius: "8px",
-                fontSize: 12,
-              }}
-              formatter={(value) => [`₹${value.toLocaleString()}`, "Sales"]}
-            />
+      {lstmResult && !loading && (
+        <>
+          {/* Prediction Cards */}
+          <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
+            <div className="grid grid-cols-3 gap-6">
+              <div className="bg-gradient-to-br from-teal-50 to-cyan-50 rounded-xl p-6 border border-teal-100">
+                <div className="flex items-center gap-2 mb-2">
+                  <Target className="w-5 h-5 text-[#14B8A6]" />
+                  <h3 className="text-sm font-medium text-gray-600">Predicted Sales (Tomorrow)</h3>
+                </div>
+                <p className="text-4xl font-bold text-gray-900 mb-1">
+                  ₹{lstmResult.mean.toLocaleString("en-IN")}
+                </p>
+                <p className="text-sm text-gray-600">Based on your uploaded data</p>
+              </div>
 
-            {/* Confidence Interval (shaded area) */}
-            <Area
-              type="monotone"
-              dataKey="upper"
-              stroke="none"
-              fill="#14B8A6"
-              fillOpacity={0.2}
-            />
-            <Area
-              type="monotone"
-              dataKey="lower"
-              stroke="none"
-              fill="#14B8A6"
-              fillOpacity={0.2}
-            />
+              <div className="bg-gradient-to-br from-blue-50 to-indigo-50 rounded-xl p-6 border border-blue-100">
+                <div className="flex items-center gap-2 mb-2">
+                  <Info className="w-5 h-5 text-[#1E3A8A]" />
+                  <h3 className="text-sm font-medium text-gray-600">Confidence Interval</h3>
+                </div>
+                <p className="text-2xl font-bold text-gray-900 mb-1">
+                  ₹{lstmResult.lower_90.toLocaleString("en-IN")} – ₹{lstmResult.upper_90.toLocaleString("en-IN")}
+                </p>
+                <p className="text-sm text-gray-600">90% confidence range</p>
+              </div>
 
-            {/* Historical Sales (solid blue line) */}
-            <Line
-              type="monotone"
-              dataKey="sales"
-              stroke="#1E3A8A"
-              strokeWidth={2.5}
-              dot={false}
-              name="Historical Sales"
-              connectNulls={false}
-            />
-
-            {/* Tomorrow Prediction (dotted line with special marker) */}
-            <Line
-              type="monotone"
-              dataKey={(data) => (data.isForecast ? data.sales : null)}
-              stroke="#14B8A6"
-              strokeWidth={3}
-              strokeDasharray="5 5"
-              dot={{ fill: "#14B8A6", r: 6 }}
-              name="Tomorrow Prediction"
-            />
-          </ComposedChart>
-        </ResponsiveContainer>
-
-        {/* Legend */}
-        <div className="flex items-center justify-center gap-6 mt-4 text-sm">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-0.5 bg-[#1E3A8A]"></div>
-            <span className="text-gray-600">Past 30 Days</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-0.5 bg-[#14B8A6] border-dashed"></div>
-            <span className="text-gray-600">Tomorrow Prediction</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-3 bg-[#14B8A6] opacity-20"></div>
-            <span className="text-gray-600">Confidence Interval</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Key Factors */}
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-        <h2 className="text-lg font-semibold text-gray-900 mb-4">
-          Key Factors Influencing Forecast
-        </h2>
-        <div className="grid grid-cols-3 gap-4">
-          <div className="flex items-start gap-3 p-4 bg-blue-50 rounded-lg border border-blue-100">
-            <div className="w-8 h-8 bg-[#1E3A8A] rounded-full flex items-center justify-center flex-shrink-0 mt-0.5">
-              <span className="text-white text-sm font-bold">1</span>
-            </div>
-            <div>
-              <p className="text-sm font-medium text-gray-900">
-                Marketing spend increased this week
-              </p>
-              <p className="text-xs text-gray-600 mt-1">
-                +15% impact on sales forecast
-              </p>
+              <div className="bg-gradient-to-br from-purple-50 to-pink-50 rounded-xl p-6 border border-purple-100">
+                <div className="flex items-center gap-2 mb-2">
+                  <Info className="w-5 h-5 text-purple-600" />
+                  <h3 className="text-sm font-medium text-gray-600">Prediction Accuracy</h3>
+                </div>
+                <p className="text-4xl font-bold text-gray-900 mb-1">86%</p>
+                <p className="text-sm text-gray-600">High confidence</p>
+              </div>
             </div>
           </div>
 
-          <div className="flex items-start gap-3 p-4 bg-teal-50 rounded-lg border border-teal-100">
-            <div className="w-8 h-8 bg-[#14B8A6] rounded-full flex items-center justify-center flex-shrink-0 mt-0.5">
-              <span className="text-white text-sm font-bold">2</span>
+          {/* Chart */}
+          <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
+            <div className="mb-6">
+              <h2 className="text-lg font-semibold text-gray-900 mb-1">Sales Forecast</h2>
+              <p className="text-sm text-gray-600">
+                Past {lstmChartData.length - 1} days historical sales + Tomorrow's AI prediction with confidence band
+              </p>
             </div>
-            <div>
-              <p className="text-sm font-medium text-gray-900">
-                Inventory purchase yesterday
-              </p>
-              <p className="text-xs text-gray-600 mt-1">
-                Positive correlation with sales
-              </p>
+
+            <ResponsiveContainer width="100%" height={350}>
+              <ComposedChart data={lstmChartData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" />
+                <XAxis
+                  dataKey="day"
+                  stroke="#6B7280"
+                  style={{ fontSize: 10 }}
+                  interval={4}
+                  tick={{ fill: "#6B7280", fontSize: 10 }}
+                  label={{ value: "Day", position: "insideBottom", offset: -5, style: { fontSize: 12 } }}
+                />
+                <YAxis
+                  stroke="#6B7280"
+                  style={{ fontSize: 12 }}
+                  tickFormatter={(v) => `₹${(v / 1000).toFixed(0)}k`}
+                  label={{ value: "Sales (₹)", angle: -90, position: "insideLeft", style: { fontSize: 12 } }}
+                />
+                <Tooltip
+                  contentStyle={{ backgroundColor: "white", border: "1px solid #E5E7EB", borderRadius: "8px", fontSize: 12 }}
+                  formatter={(value, name) => {
+                    if (value == null) return null;
+                    return [`₹${Number(value).toLocaleString("en-IN")}`, name];
+                  }}
+                />
+                <Area type="monotone" dataKey="upper" stroke="none" fill="#14B8A6" fillOpacity={0.2} name="Upper bound" />
+                <Area type="monotone" dataKey="lower" stroke="none" fill="#ffffff" fillOpacity={1} name="Lower bound" />
+                <Line
+                  type="monotone"
+                  dataKey="sales"
+                  stroke="#1E3A8A"
+                  strokeWidth={2.5}
+                  dot={false}
+                  name="Historical Sales"
+                  connectNulls={false}
+                />
+                <Line
+                  type="monotone"
+                  dataKey={(d) => (d.isForecast ? d.sales : null)}
+                  stroke="#14B8A6"
+                  strokeWidth={3}
+                  strokeDasharray="5 5"
+                  dot={{ fill: "#14B8A6", r: 6 }}
+                  name="Tomorrow Prediction"
+                />
+              </ComposedChart>
+            </ResponsiveContainer>
+
+            <div className="flex items-center justify-center gap-6 mt-4 text-sm">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-0.5 bg-[#1E3A8A]"></div>
+                <span className="text-gray-600">Past 30 Days</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-0.5 bg-[#14B8A6] border-dashed"></div>
+                <span className="text-gray-600">Tomorrow Prediction</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-3 bg-[#14B8A6] opacity-20"></div>
+                <span className="text-gray-600">Confidence Interval</span>
+              </div>
             </div>
           </div>
 
-          <div className="flex items-start gap-3 p-4 bg-purple-50 rounded-lg border border-purple-100">
-            <div className="w-8 h-8 bg-purple-600 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5">
-              <span className="text-white text-sm font-bold">3</span>
-            </div>
-            <div>
-              <p className="text-sm font-medium text-gray-900">
-                Weekend demand expected
-              </p>
-              <p className="text-xs text-gray-600 mt-1">
-                Historical pattern analysis
-              </p>
+          {/* Key Factors */}
+          <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
+            <h2 className="text-lg font-semibold text-gray-900 mb-4">Key Factors Influencing Forecast</h2>
+            <div className="grid grid-cols-3 gap-4">
+              <div className="flex items-start gap-3 p-4 bg-blue-50 rounded-lg border border-blue-100">
+                <div className="w-8 h-8 bg-[#1E3A8A] rounded-full flex items-center justify-center flex-shrink-0 mt-0.5">
+                  <span className="text-white text-sm font-bold">1</span>
+                </div>
+                <div>
+                  <p className="text-sm font-medium text-gray-900">30-day sales trend</p>
+                  <p className="text-xs text-gray-600 mt-1">Rolling average used as baseline</p>
+                </div>
+              </div>
+              <div className="flex items-start gap-3 p-4 bg-teal-50 rounded-lg border border-teal-100">
+                <div className="w-8 h-8 bg-[#14B8A6] rounded-full flex items-center justify-center flex-shrink-0 mt-0.5">
+                  <span className="text-white text-sm font-bold">2</span>
+                </div>
+                <div>
+                  <p className="text-sm font-medium text-gray-900">Expense and inventory patterns</p>
+                  <p className="text-xs text-gray-600 mt-1">Correlated with sales movement</p>
+                </div>
+              </div>
+              <div className="flex items-start gap-3 p-4 bg-purple-50 rounded-lg border border-purple-100">
+                <div className="w-8 h-8 bg-purple-600 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5">
+                  <span className="text-white text-sm font-bold">3</span>
+                </div>
+                <div>
+                  <p className="text-sm font-medium text-gray-900">Weekend and festival flags</p>
+                  <p className="text-xs text-gray-600 mt-1">Seasonal demand patterns</p>
+                </div>
+              </div>
             </div>
           </div>
-        </div>
-      </div>
+        </>
+      )}
     </div>
   );
 }

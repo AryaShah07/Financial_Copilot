@@ -1,5 +1,6 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { Upload, File, X, FileText, CheckCircle, AlertCircle } from "lucide-react";
+import { useUploadedFile } from "../context/FileContext";
 
 const ACCEPTED_EXTENSIONS = [".csv", ".xlsx", ".xls", ".pdf"];
 
@@ -25,6 +26,23 @@ export function Documents() {
   const [dragActive, setDragActive] = useState(false);
   const [error, setError] = useState(null);
   const inputRef = useRef(null);
+
+  const { setUploadedFile, fileName, removeFile } = useUploadedFile();
+
+  // On mount: if a file is already in context (restored from IndexedDB after refresh),
+  // show it in the file list so the user can see and remove it
+  useEffect(() => {
+    if (fileName && files.length === 0) {
+      setFiles([{
+        id: "restored",
+        name: fileName,
+        size: "—",
+        ext: "." + fileName.split(".").pop().toLowerCase(),
+        uploadedAt: "Restored",
+        raw: null,
+      }]);
+    }
+  }, [fileName]);
 
   const validateFile = (file) => {
     const ext = "." + file.name.split(".").pop().toLowerCase();
@@ -53,7 +71,12 @@ export function Documents() {
         raw: file,
       });
     }
-    if (toAdd.length) setFiles((prev) => [...prev, ...toAdd]);
+    if (toAdd.length) {
+      setFiles((prev) => [...prev, ...toAdd]);
+      // Save the first model-ready file (CSV/XLSX) to global context
+      const modelFile = toAdd.find((f) => [".csv", ".xlsx", ".xls"].includes(f.ext));
+      if (modelFile) setUploadedFile(modelFile.raw);
+    }
   };
 
   const handleDrag = (e) => {
@@ -74,7 +97,14 @@ export function Documents() {
     e.target.value = "";
   };
 
-  const handleDelete = (id) => setFiles((prev) => prev.filter((f) => f.id !== id));
+  const handleDelete = (id) => {
+    const file = files.find((f) => f.id === id);
+    setFiles((prev) => prev.filter((f) => f.id !== id));
+    // If the deleted file was the active model file, clear global context
+    if (file && [".csv", ".xlsx", ".xls"].includes(file.ext) && fileName === file.name) {
+      removeFile();
+    }
+  };
 
   const modelFiles = files.filter((f) => [".csv", ".xlsx", ".xls"].includes(f.ext));
   const pdfFiles = files.filter((f) => f.ext === ".pdf");
