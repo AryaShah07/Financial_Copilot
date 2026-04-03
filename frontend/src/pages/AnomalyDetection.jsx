@@ -220,14 +220,19 @@ export function AnomalyDetection() {
           )}
 
           {/* ── Anomaly Cards ── */}
-          <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-            <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
-              <h2 className="text-base font-semibold text-gray-900">Detected Anomalies</h2>
-              <span className="text-xs text-gray-400">{anomalyRows.length} flagged days · sorted by severity</span>
+          <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+            <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between bg-gray-50/60">
+              <div>
+                <h2 className="text-sm font-semibold text-gray-900">Detected Anomalies</h2>
+                <p className="text-xs text-gray-400 mt-0.5">{anomalyRows.length} flagged days · sorted by severity</p>
+              </div>
+              <span className="text-xs font-medium px-3 py-1 bg-red-50 text-red-600 border border-red-100 rounded-full">
+                {anomalyRows.length} Flags
+              </span>
             </div>
 
             {anomalyRows.length === 0 ? (
-              <div className="px-6 py-12 text-center text-gray-400 text-sm">
+              <div className="px-6 py-16 text-center text-gray-400 text-sm">
                 No anomalies detected in the uploaded data.
               </div>
             ) : (
@@ -236,74 +241,68 @@ export function AnomalyDetection() {
                   const score = displayScore(row.severity_score);
                   const type = classifyAnomaly(row);
                   const TypeIcon = type.icon;
+                  const scoreColor = score >= 0.6 ? "text-red-600" : score >= 0.4 ? "text-amber-500" : "text-yellow-500";
+                  const barColor = score >= 0.6 ? "bg-red-500" : score >= 0.4 ? "bg-amber-400" : "bg-yellow-400";
 
                   return (
-                    <div key={idx} className="px-6 py-5 hover:bg-gray-50 transition-colors">
-                      <div className="flex items-start gap-4">
-                        {/* Severity indicator */}
-                        <div className={`w-2 h-full min-h-[60px] rounded-full flex-shrink-0 ${type.dot}`} />
+                    <div key={idx} className="px-6 py-5 hover:bg-gray-50/70 transition-colors group">
+                      <div className="flex items-start gap-5">
+
+                        {/* Left accent bar */}
+                        <div className={`w-1 self-stretch rounded-full flex-shrink-0 ${type.dot}`} />
 
                         {/* Main content */}
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-3 mb-2 flex-wrap">
-                            <span className="text-sm font-semibold text-gray-900">{row.date}</span>
-                            <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium ${type.color}`}>
+                        <div className="flex-1 min-w-0 space-y-3">
+
+                          {/* Row 1: date + badges */}
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-bold text-gray-800 tabular-nums">{row.date}</span>
+                            <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold ${type.color}`}>
                               <TypeIcon className="w-3 h-3" />
                               {type.label}
                             </span>
                             {row.emi_missed_flag === 1 && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-red-100 text-red-700 rounded-full text-xs font-medium">
-                                <AlertTriangle className="w-3 h-3" />
-                                EMI Missed
+                                <AlertTriangle className="w-3 h-3" /> EMI Missed
                               </span>
                             )}
                             {row.bounce_transaction_count > 0 && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-100 text-amber-700 rounded-full text-xs font-medium">
-                                {row.bounce_transaction_count} Bounce(s)
+                                {row.bounce_transaction_count} Bounce{row.bounce_transaction_count > 1 ? "s" : ""}
                               </span>
                             )}
                           </div>
 
-                          {/* AI reason */}
-                          <p className="text-sm text-gray-700 mb-3">{row.reason}</p>
+                          {/* Row 2: reason */}
+                          <p className="text-xs text-gray-500 leading-relaxed">{row.reason}</p>
 
-                          {/* Financial details */}
-                          <div className="grid grid-cols-4 gap-3">
-                            <div className="bg-gray-50 rounded-lg p-2.5">
-                              <p className="text-xs text-gray-500">Daily Sales</p>
-                              <p className="text-sm font-semibold text-gray-900">
-                                ₹{(row.daily_sales || 0).toLocaleString("en-IN")}
-                              </p>
-                            </div>
-                            <div className="bg-gray-50 rounded-lg p-2.5">
-                              <p className="text-xs text-gray-500">Daily Expense</p>
-                              <p className="text-sm font-semibold text-gray-900">
-                                ₹{(row.daily_expense || 0).toLocaleString("en-IN")}
-                              </p>
-                            </div>
-                            <div className="bg-gray-50 rounded-lg p-2.5">
-                              <p className="text-xs text-gray-500">Cashflow Ratio</p>
-                              <p className={`text-sm font-semibold ${row.cashflow_ratio < 1 ? "text-red-600" : "text-green-600"}`}>
-                                {(row.cashflow_ratio || 0).toFixed(2)}x
-                              </p>
-                            </div>
-                            <div className="bg-gray-50 rounded-lg p-2.5">
-                              <p className="text-xs text-gray-500">Bank Balance</p>
-                              <p className="text-sm font-semibold text-gray-900">
-                                ₹{(row.bank_balance_end_of_day || 0).toLocaleString("en-IN")}
-                              </p>
-                            </div>
+                          {/* Row 3: metrics */}
+                          <div className="grid grid-cols-4 gap-2">
+                            {[
+                              { label: "Daily Sales", value: `₹${(row.daily_sales || 0).toLocaleString("en-IN")}`, color: "text-gray-800" },
+                              { label: "Daily Expense", value: `₹${(row.daily_expense || 0).toLocaleString("en-IN")}`, color: "text-gray-800" },
+                              { label: "Cashflow Ratio", value: `${(row.cashflow_ratio || 0).toFixed(2)}x`, color: row.cashflow_ratio < 1 ? "text-red-600" : "text-emerald-600" },
+                              { label: "Bank Balance", value: `₹${(row.bank_balance_end_of_day || 0).toLocaleString("en-IN")}`, color: "text-gray-800" },
+                            ].map((m) => (
+                              <div key={m.label} className="bg-white border border-gray-100 rounded-xl px-3 py-2.5 shadow-sm">
+                                <p className="text-[10px] text-gray-400 uppercase tracking-wide mb-0.5">{m.label}</p>
+                                <p className={`text-sm font-semibold ${m.color}`}>{m.value}</p>
+                              </div>
+                            ))}
                           </div>
                         </div>
 
-                        {/* Anomaly score */}
-                        <div className="flex-shrink-0 text-right">
-                          <p className="text-xs text-gray-400 mb-1">Anomaly Score</p>
-                          <p className="text-xl font-bold text-red-600">{score.toFixed(2)}</p>
-                          <div className="w-20 bg-gray-200 rounded-full h-1.5 mt-1">
-                            <div className="bg-red-500 h-1.5 rounded-full" style={{ width: `${score * 100}%` }} />
+                        {/* Score badge */}
+                        <div className="flex-shrink-0 flex flex-col items-center gap-1.5 pt-0.5">
+                          <p className="text-[10px] text-gray-400 uppercase tracking-wide">Score</p>
+                          <div className={`text-xl font-black tabular-nums ${scoreColor}`}>
+                            {score.toFixed(2)}
+                          </div>
+                          <div className="w-14 bg-gray-100 rounded-full h-1.5">
+                            <div className={`${barColor} h-1.5 rounded-full transition-all`} style={{ width: `${score * 100}%` }} />
                           </div>
                         </div>
+
                       </div>
                     </div>
                   );

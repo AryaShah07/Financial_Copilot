@@ -1,4 +1,18 @@
+# Python
 .venv/
+venv/
 *.pyc
+*.pyo
 __pycache__/
+
+# Env files
+.env
+.env.*
+!.env.example
+
+# OS
 .DS_Store
+
+# IDE
+.vscode/
+.idea/
