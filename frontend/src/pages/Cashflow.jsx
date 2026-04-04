@@ -33,7 +33,7 @@ function parseFileForChart(file) {
         const si = headers.findIndex((h) => h === "daily_sales");
         const di = headers.findIndex((h) => h === "date");
         if (si === -1) { resolve([]); return; }
-        rows = lines.slice(1).filter(Boolean).map((line, i) => {
+        rows = lines.slice(1).filter(Boolean).map((line) => {
           const c = line.split(",");
           return { date: di !== -1 ? c[di]?.trim() : null, sales: parseFloat(c[si]) || 0 };
         });
@@ -79,26 +79,27 @@ function parseFileForChart(file) {
 
 export function Cashflow() {
   const navigate = useNavigate();
-  const { uploadedFile, fileName, lstmResult, setLstmResult, lstmChartData, setLstmChartData } =
+  const { uploadedFile, fileName, fileId, lstmResult, setLstmResult, lstmChartData, setLstmChartData } =
     useUploadedFile();
   const { authFetch } = useApi();
-
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    // Call API only if file is in memory AND no cached result exists
-    if (uploadedFile && !lstmResult) callApi(uploadedFile);
-  }, [uploadedFile]);
+    // Run model if we have a file_id and no cached result
+    if (fileId && !lstmResult) callApi(fileId, uploadedFile);
+  }, [fileId]);
 
-  const callApi = async (file) => {
+  const callApi = async (fid, file) => {
     setLoading(true);
     setError(null);
 
-    const historical = await parseFileForChart(file);
+    // Parse chart data from local file if available, otherwise skip chart
+    const historical = file ? await parseFileForChart(file) : [];
 
+    // Send file_id only — backend reads from disk
     const formData = new FormData();
-    formData.append("file", file);
+    formData.append("file_id", fid);
 
     try {
       const res = await authFetch(LSTM_API, { method: "POST", body: formData });
@@ -127,8 +128,8 @@ export function Cashflow() {
     }
   };
 
-  // Show empty state only if no file uploaded AND no cached results
-  if (!uploadedFile && !lstmResult) {
+  // Show empty state only if no file_id AND no cached results
+  if (!fileId && !lstmResult) {
     return (
       <div className="space-y-6 p-8 bg-gray-50 min-h-screen">
         <div className="bg-gradient-to-br from-[#14B8A6] via-teal-500 to-cyan-500 rounded-2xl p-8 text-white">
@@ -188,7 +189,7 @@ export function Cashflow() {
         <div className="flex items-center gap-3 p-4 bg-red-50 border border-red-200 rounded-xl text-red-700 text-sm">
           <AlertCircle className="w-5 h-5 flex-shrink-0" />
           {error}
-          <button onClick={() => callApi(uploadedFile)} className="ml-auto text-xs underline">
+          <button onClick={() => callApi(fileId, uploadedFile)} className="ml-auto text-xs underline">
             Retry
           </button>
         </div>

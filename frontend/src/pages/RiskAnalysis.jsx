@@ -29,21 +29,21 @@ const SEVERITY_STYLE = {
 
 export function RiskAnalysis() {
   const navigate = useNavigate();
-  const { uploadedFile, fileName, xgbResult, setXgbResult } = useUploadedFile();
+  const { fileName, fileId, xgbResult, setXgbResult } = useUploadedFile();
   const { authFetch } = useApi();
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    if (uploadedFile && !xgbResult) callApi(uploadedFile);
-  }, [uploadedFile]);
+    if (fileId && !xgbResult) callApi(fileId);
+  }, [fileId]);
 
-  const callApi = async (file) => {
+  const callApi = async (fid) => {
     setLoading(true);
     setError(null);
     const formData = new FormData();
-    formData.append("file", file);
+    formData.append("file_id", fid);
     try {
       const res = await authFetch(RISK_API, { method: "POST", body: formData });
       const data = await res.json();
@@ -80,7 +80,7 @@ export function RiskAnalysis() {
     return { month: displayLabel, probability: Math.round(m.risk_probability * 100) };
   });
 
-  if (!uploadedFile && !xgbResult) {
+  if (!fileId && !xgbResult) {
     return (
       <div className="space-y-6 p-8 bg-gray-50 min-h-screen">
         <div className="bg-gradient-to-br from-amber-500 via-orange-500 to-red-500 rounded-2xl p-8 text-white">
@@ -134,7 +134,7 @@ export function RiskAnalysis() {
         <div className="flex items-center gap-3 p-4 bg-red-50 border border-red-200 rounded-xl text-red-700 text-sm">
           <AlertCircle className="w-5 h-5 flex-shrink-0" />
           {error}
-          <button onClick={() => callApi(uploadedFile)} className="ml-auto text-xs underline">Retry</button>
+          <button onClick={() => callApi(fileId)} className="ml-auto text-xs underline">Retry</button>
         </div>
       )}
 

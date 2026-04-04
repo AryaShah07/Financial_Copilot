@@ -5,6 +5,15 @@ venv/
 *.pyo
 __pycache__/
 
+# Uploaded user files — stored locally, never committed
+backend/uploads/
+
+# FAISS vector indexes — generated locally
+backend/faiss_indexes/
+
+# Environment variables
+backend/.env
+frontend/.env
 
 # OS
 .DS_Store

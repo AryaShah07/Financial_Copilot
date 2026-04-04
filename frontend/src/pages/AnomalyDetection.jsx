@@ -32,28 +32,24 @@ function displayScore(s) {
 
 export function AnomalyDetection() {
   const navigate = useNavigate();
-  const { uploadedFile, fileName, isoResult, setIsoResult } = useUploadedFile();
+  const { fileName, fileId, isoResult, setIsoResult } = useUploadedFile();
   const { authFetch } = useApi();
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    // Force re-fetch if cached result is from old schema (missing 'reason' field)
     const isStale = isoResult && isoResult.daily_breakdown?.length > 0
       && !isoResult.daily_breakdown[0].hasOwnProperty("reason");
-    if (isStale) {
-      setIsoResult(null);
-      return;
-    }
-    if (uploadedFile && !isoResult) callApi(uploadedFile);
-  }, [uploadedFile, isoResult]);
+    if (isStale) { setIsoResult(null); return; }
+    if (fileId && !isoResult) callApi(fileId);
+  }, [fileId, isoResult]);
 
-  const callApi = async (file) => {
+  const callApi = async (fid) => {
     setLoading(true);
     setError(null);
     const formData = new FormData();
-    formData.append("file", file);
+    formData.append("file_id", fid);
     try {
       const res = await authFetch(ANOMALY_API, { method: "POST", body: formData });
       const data = await res.json();
@@ -70,9 +66,9 @@ export function AnomalyDetection() {
   const allRows = isoResult?.daily_breakdown || [];
   const anomalyRows = allRows
     .filter((r) => r.anomaly === 1)
-    .sort((a, b) => a.severity_score - b.severity_score); // most severe first
+    .sort((a, b) => a.severity_score - b.severity_score);
 
-  if (!uploadedFile && !isoResult) {
+  if (!fileId && !isoResult) {
     return (
       <div className="space-y-6 p-8 bg-gray-50 min-h-screen">
         <div className="bg-gradient-to-br from-amber-500 via-orange-500 to-red-500 rounded-2xl p-8 text-white">
@@ -127,7 +123,7 @@ export function AnomalyDetection() {
         <div className="flex items-center gap-3 p-4 bg-red-50 border border-red-200 rounded-xl text-red-700 text-sm">
           <AlertCircle className="w-5 h-5 flex-shrink-0" />
           {error}
-          <button onClick={() => callApi(uploadedFile)} className="ml-auto text-xs underline">Retry</button>
+          <button onClick={() => callApi(fileId)} className="ml-auto text-xs underline">Retry</button>
         </div>
       )}
 

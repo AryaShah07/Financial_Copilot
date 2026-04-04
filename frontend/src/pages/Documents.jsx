@@ -33,7 +33,7 @@ export function Documents() {
 
   const {
     uploadedFile, setUploadedFile, removeFile, fileName, fileId, setFileId,
-    pdfFiles, addPdfFile, removePdfFile,
+    pdfFiles, addPdfFiles, removePdfFile,
   } = useUploadedFile();
 
   const tabularEntry = fileName
@@ -68,27 +68,65 @@ export function Documents() {
     return null;
   };
 
+  // Index a PDF for RAG (called after PDF is registered)
+  const indexPdfForRag = async (mongoFileId) => {
+    try {
+      const formData = new FormData();
+      formData.append("file_id", mongoFileId);
+      await authFetch(`${API}/api/rag/index`, { method: "POST", body: formData });
+      console.log("PDF indexed for RAG:", mongoFileId);
+    } catch {
+      // Non-critical — RAG indexing can be retried later
+    }
+  };
+
   const addFiles = async (newFiles) => {
     setError(null);
+
+    const tabularFiles = [];
+    const pdfFileList  = [];
+
+    // Separate and validate
     for (const file of newFiles) {
       const err = validateFile(file);
       if (err) { setError(err); continue; }
-
       const ext = "." + file.name.split(".").pop().toLowerCase();
+      if (TABULAR_EXTS.includes(ext)) tabularFiles.push(file);
+      else if (ext === PDF_EXT)       pdfFileList.push(file);
+    }
 
-      if (TABULAR_EXTS.includes(ext)) {
-        if (fileName && fileName !== file.name) {
-          setError(`Only one data file is allowed. Remove "${fileName}" first.`);
-          continue;
-        }
-        setUploadedFile(file);
-        // Register with backend asynchronously — get file_id back
-        const mongoFileId = await registerWithBackend(file);
-        if (mongoFileId) setFileId(mongoFileId);
+    // Handle tabular file (max 1)
+    for (const file of tabularFiles) {
+      if (fileName && fileName !== file.name) {
+        setError(`Only one data file is allowed. Remove "${fileName}" first.`);
+        continue;
+      }
+      setUploadedFile(file);
+      const mongoFileId = await registerWithBackend(file);
+      if (mongoFileId) setFileId(mongoFileId);
+    }
 
-      } else if (ext === PDF_EXT) {
-        const mongoFileId = await registerWithBackend(file);
-        addPdfFile(file, mongoFileId);
+    // Handle PDFs — register all in parallel, then add to state atomically
+    if (pdfFileList.length > 0) {
+      const existingNames = new Set(pdfFiles.map((f) => f.name));
+      const newPdfs = pdfFileList.filter((f) => !existingNames.has(f.name));
+
+      if (newPdfs.length > 0) {
+        // Register all new PDFs with backend in parallel
+        const registered = await Promise.all(
+          newPdfs.map(async (file) => {
+            const mongoFileId = await registerWithBackend(file);
+            return { name: file.name, size: file.size, raw: file, file_id: mongoFileId };
+          })
+        );
+
+        // Add all to state in one atomic update
+        addPdfFiles(registered);
+
+        // Index all for RAG in parallel (non-blocking)
+        registered.forEach(({ file_id }) => {
+          if (file_id) indexPdfForRag(file_id);
+        });
       }
     }
   };

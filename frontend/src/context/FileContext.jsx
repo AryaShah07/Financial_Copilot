@@ -9,7 +9,7 @@ function ssGet(key) {
   try { return JSON.parse(sessionStorage.getItem(key)); } catch { return null; }
 }
 function ssSet(key, value) {
-  try { sessionStorage.setItem(key, JSON.stringify(value)); } catch {}
+  try { sessionStorage.setItem(key, JSON.stringify(value)); } catch { }
 }
 function ssClear(...keys) {
   keys.forEach((k) => sessionStorage.removeItem(k));
@@ -77,35 +77,46 @@ export function FileProvider({ children }) {
     if (storedName && !uploadedFile) {
       idbGetFile().then((file) => {
         if (file) setUploadedFileState(file);
-      }).catch(() => {});
+      }).catch(() => { });
     }
   }, []);
 
   // ── Setters for ML results ────────────────────────────────────────────────
-  const setLstmResult    = (v) => { setLstmResultState(v);    ssSet("lstmResult", v); };
+  const setLstmResult = (v) => { setLstmResultState(v); ssSet("lstmResult", v); };
   const setLstmChartData = (v) => { setLstmChartDataState(v); ssSet("lstmChartData", v); };
-  const setXgbResult     = (v) => { setXgbResultState(v);     ssSet("xgbResult", v); };
-  const setIsoResult     = (v) => { setIsoResultState(v);     ssSet("isoResult", v); };
+  const setXgbResult = (v) => { setXgbResultState(v); ssSet("xgbResult", v); };
+  const setIsoResult = (v) => { setIsoResultState(v); ssSet("isoResult", v); };
 
   // ── Set the ONE tabular data file ─────────────────────────────────────────
   const setUploadedFile = (file) => {
+    const newName = file ? file.name : null;
+    const isDifferentFile = newName && newName !== fileName;
+
     setUploadedFileState(file);
-    const name = file ? file.name : null;
-    setFileName(name);
-    ssSet("fileName", name);
+    setFileName(newName);
+    ssSet("fileName", newName);
 
-    // Clear file_id — will be set after backend responds with the new file_id
-    setFileIdState(null);
-    ssSet("fileId", null);
+    if (file) idbSaveFile(file).catch(() => { });
+    else idbClearFile().catch(() => { });
 
-    if (file) idbSaveFile(file).catch(() => {});
-    else      idbClearFile().catch(() => {});
+    // Only clear results when a DIFFERENT file is uploaded — not on same file or removal
+    if (isDifferentFile) {
+      setFileIdState(null);
+      ssSet("fileId", null);
+      setLstmResultState(null); setLstmChartDataState([]);
+      setXgbResultState(null);
+      setIsoResultState(null);
+      ssClear("lstmResult", "lstmChartData", "xgbResult", "isoResult");
+    }
+  };
 
-    // Clear model results — new file means old results are stale
-    setLstmResultState(null); setLstmChartDataState([]);
-    setXgbResultState(null);
-    setIsoResultState(null);
-    ssClear("lstmResult", "lstmChartData", "xgbResult", "isoResult");
+  // ── Remove the tabular file — keeps model results so user can still view them ──
+  const removeFile = () => {
+    setUploadedFileState(null);
+    setFileName(null);
+    ssSet("fileName", null);
+    idbClearFile().catch(() => { });
+    // Results intentionally kept — cleared only when a new different file is uploaded
   };
 
   // Called after backend returns file_id for the uploaded tabular file
@@ -114,17 +125,22 @@ export function FileProvider({ children }) {
     ssSet("fileId", id);
   };
 
-  // ── Add PDF files (multiple allowed) ─────────────────────────────────────
-  const addPdfFile = (file, mongoFileId = null) => {
+  // ── Add PDF files (multiple allowed, no limit) ───────────────────────────
+  // Accepts array of { name, size, file_id } to add multiple at once atomically
+  const addPdfFiles = (newEntries) => {
     setPdfFilesState((prev) => {
-      if (prev.some((f) => f.name === file.name)) return prev;
-      const updated = [
-        ...prev,
-        { name: file.name, size: file.size, raw: file, file_id: mongoFileId },
-      ];
+      const existingNames = new Set(prev.map((f) => f.name));
+      const toAdd = newEntries.filter((e) => !existingNames.has(e.name));
+      if (toAdd.length === 0) return prev;
+      const updated = [...prev, ...toAdd];
       ssSet("pdfFiles", updated.map(({ name, size, file_id }) => ({ name, size, file_id })));
       return updated;
     });
+  };
+
+  // Keep single-file version for backward compat
+  const addPdfFile = (file, mongoFileId = null) => {
+    addPdfFiles([{ name: file.name, size: file.size, raw: file, file_id: mongoFileId }]);
   };
 
   // ── Remove a PDF by name ──────────────────────────────────────────────────
@@ -136,16 +152,13 @@ export function FileProvider({ children }) {
     });
   };
 
-  // ── Remove the tabular file ───────────────────────────────────────────────
-  const removeFile = () => setUploadedFile(null);
-
   return (
     <FileContext.Provider value={{
       // Tabular file (for ML models)
       uploadedFile, setUploadedFile, removeFile, fileName,
       fileId, setFileId,
       // PDF files (for RAG)
-      pdfFiles, addPdfFile, removePdfFile,
+      pdfFiles, addPdfFile, addPdfFiles, removePdfFile,
       // ML results
       lstmResult, setLstmResult,
       lstmChartData, setLstmChartData,
