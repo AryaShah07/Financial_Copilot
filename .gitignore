@@ -21,3 +21,15 @@ frontend/.env
 # IDE
 .vscode/
 .idea/
+
+# Demo / test data files
+test_business_data.csv
+demo_*.pdf
+demo_*.csv
+demo_*.xlsx
+high_risk_demo_files/
+
+# Presentation files
+FinSight_AI_PPT_Content.md
+*.pptx
+*.ppt
